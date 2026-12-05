@@ -71,6 +71,9 @@ that is not where Jahia serves the API.
 ### In the tools
 
 - Go to the page **"Jahia GraphQL Core Provider : graphql-playground"** (JAHIA_URL/modules/graphql-dxm-provider/tools/graphql-playground.jsp)
+- In the **HTTP HEADERS** panel, add your own credentials: `{"Authorization": "Basic <base64 of user:password>"}`.
+  `executeScript` returns `false` for a request that is authenticated only by your browser session
+  (see [Configuration](#configuration)).
 
 #### Execute a provisioning script inline
 Provide a YAML provisioning script directly as a string:
@@ -85,6 +88,26 @@ mutation {
     }
 }
 ```
+
+## Configuration
+
+`executeScript` runs the script for a request in one of these cases:
+
+- The request carries the HTTP Basic credentials of the calling user (`Authorization: Basic ...`).
+- The request belongs to no existing HTTP session, for example a call from `curl`, a CI job or another
+  server, authenticated with HTTP Basic credentials or an API token.
+
+A request that is authenticated only by an HTTP session (a session cookie and no credentials) returns
+`false` and the script does not run. The server log shows a WARN line and an `[audit]` line with
+`outcome=REFUSED`.
+
+The module ships `karaf/etc/org.jahia.community.graphql.provisioning.cfg`:
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `allowSessionRequests` | `false` | Set to `true` to also run scripts for requests authenticated only by an HTTP session |
+
+The file is not overwritten when the module is redeployed, and a change applies without a restart.
 
 ## Provisioning script format
 
@@ -106,6 +129,15 @@ Refer to the [Jahia Provisioning API documentation](https://academy.jahia.com/do
 | `ProvisioningAdminMutation` | The type `provisioning` returns; carries `executeScript`, gated by `@GraphQLRequiresPermission("provisioningAccess")` |
 
 ## Troubleshooting
+
+### `executeScript` returns `false` and the log says it needs the caller's HTTP Basic credentials
+
+**Cause:** The request was authenticated only by an HTTP session, for example from graphql-playground
+without an `Authorization` header, or from a script that reuses a `JSESSIONID` cookie.
+
+**Resolution:** Send the HTTP Basic credentials of the calling user with the request, or call the API
+without a session cookie. To accept session requests, set `allowSessionRequests=true` in
+`karaf/etc/org.jahia.community.graphql.provisioning.cfg`.
 
 ### `executeScript` returns `false` immediately without running the script
 
