@@ -61,7 +61,8 @@ yarn install
 ./ci.build.sh && ./ci.startup.sh
 ```
 
-- Four specs under `tests/cypress/e2e/`: execution, anonymous denial, the permission gate, schema shape
+- Five specs under `tests/cypress/e2e/`: execution, anonymous denial, the permission gate, schema shape,
+  caller credentials
 - `assets/provisioning.yml` installs `graphql-dxm-provider` and opens the API security profile for the
   disposable container
 - Java unit tests live in `src/test/java` and run with `mvn clean install -DskipTests=false`
@@ -73,6 +74,10 @@ yarn install
 - A failure is signalled by `false`, never by a GraphQL error. The client cannot tell a YAML parse error
   from a runtime one; the distinction is in the server log
 - The mutation is synchronous, so a long-running script blocks the GraphQL request thread
+- A request authenticated only by an HTTP session returns `false` (audited with `outcome=REFUSED`). The
+  request must carry the caller's HTTP Basic credentials or belong to no existing session, unless
+  `allowSessionRequests=true` is set in `org.jahia.community.graphql.provisioning.cfg`
+  (`ProvisioningSettings`, `ScriptCallerPolicy`)
 - A call that REACHES `ProvisioningManager.executeScript` is audited at INFO with the caller, the outcome,
   and a SHA-256 digest of the script, on both the success and the caught-failure path. The earlier returns
   are not audited. The raw script is never logged, because provisioning YAML can carry credentials

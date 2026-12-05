@@ -26,14 +26,19 @@ package org.jahia.community.graphql.provider.dxm.extensions.provisioning;
 import graphql.annotations.annotationTypes.GraphQLDescription;
 import graphql.annotations.annotationTypes.GraphQLField;
 import graphql.annotations.annotationTypes.GraphQLName;
+import graphql.schema.DataFetchingEnvironment;
 import org.jahia.modules.graphql.provider.dxm.security.GraphQLRequiresPermission;
+import org.jahia.modules.graphql.provider.dxm.util.ContextUtil;
 import org.jahia.osgi.BundleUtils;
 import org.jahia.services.content.JCRSessionFactory;
+import org.jahia.services.content.decorator.JCRUserNode;
 import org.jahia.services.provisioning.ProvisioningManager;
 import org.jahia.services.usermanager.JahiaUser;
+import org.jahia.services.usermanager.JahiaUserManagerService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -85,19 +90,43 @@ public class ProvisioningAdminMutation {
      * privilege aggregation runs downwards, a role granted the enclosing {@code provisioningApi}
      * also satisfies this check.</p>
      *
+     * <p><strong>Caller:</strong> the request must carry the HTTP Basic credentials of the calling
+     * user, or belong to no existing HTTP session (a command-line or server-to-server client).
+     * A request authenticated only by a session returns {@code false}, unless
+     * {@code allowSessionRequests=true} is set in
+     * {@code karaf/etc/org.jahia.community.graphql.provisioning.cfg}.</p>
+     *
      * <p><strong>Threading note:</strong> this method is synchronous. Long-running
      * provisioning scripts will block the GraphQL request thread for their full
      * duration.</p>
      *
-     * @param script the YAML provisioning script content; must not be {@code null} or blank
+     * @param script      the YAML provisioning script content; must not be {@code null} or blank
+     * @param environment the GraphQL data fetching environment, which gives the HTTP request
      * @return {@code true} on success, {@code false} on any failure
      */
     @GraphQLField
     @GraphQLDescription("Execute a YAML provisioning script provided as a string")
     @GraphQLRequiresPermission("provisioningAccess")
     public Boolean executeScript(
-            @GraphQLName("script") @GraphQLDescription("YAML provisioning script content") String script
+            @GraphQLName("script") @GraphQLDescription("YAML provisioning script content") String script,
+            DataFetchingEnvironment environment
     ) {
+        if (!isCallerAccepted(environment)) {
+            if (script != null) {
+                audit("REFUSED", script);
+            }
+            LOGGER.warn("executeScript needs the caller's HTTP Basic credentials on a request that belongs to an HTTP session;"
+                    + " send an Authorization header, or set {}=true in {}.cfg", ProvisioningSettings.ALLOW_SESSION_REQUESTS,
+                    ProvisioningSettings.PID);
+            return Boolean.FALSE;
+        }
+        return executeScript(script);
+    }
+
+    /**
+     * Runs the script once the caller is accepted. See {@link #executeScript(String, DataFetchingEnvironment)}.
+     */
+    Boolean executeScript(String script) {
         if (script == null || script.trim().isEmpty()) {
             LOGGER.error("Provisioning script is null or blank; nothing to execute");
             return Boolean.FALSE;
@@ -140,7 +169,7 @@ public class ProvisioningAdminMutation {
      * which is enough to correlate two executions of the same script without disclosing its
      * contents.</p>
      *
-     * @param outcome {@code "SUCCESS"} or {@code "FAILURE"}
+     * @param outcome {@code "SUCCESS"}, {@code "FAILURE"} or {@code "REFUSED"}
      * @param script  the (non-null, non-blank) script that was submitted; only its digest/length
      *                are logged, never its contents
      */
@@ -165,6 +194,39 @@ public class ProvisioningAdminMutation {
             return (user != null && user.getName() != null) ? user.getName() : UNKNOWN_USER;
         } catch (Exception ex) {
             return UNKNOWN_USER;
+        }
+    }
+
+    /**
+     * Applies {@link ScriptCallerPolicy} to the HTTP request of the call. Overridable for tests.
+     */
+    protected boolean isCallerAccepted(DataFetchingEnvironment environment) {
+        HttpServletRequest request = environment != null
+                ? ContextUtil.getHttpServletRequest(environment.getGraphQlContext())
+                : null;
+        return ScriptCallerPolicy.accepts(request, currentUserName(), isAllowSessionRequests(), this::verifyPassword);
+    }
+
+    private static boolean isAllowSessionRequests() {
+        try {
+            ProvisioningSettings settings = BundleUtils.getOsgiService(ProvisioningSettings.class, null);
+            return settings != null && settings.isAllowSessionRequests();
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    /** Verifies the password of the current user. Overridable for tests. */
+    protected boolean verifyPassword(String userName, String password) {
+        try {
+            JahiaUser user = JCRSessionFactory.getInstance().getCurrentUser();
+            if (user == null || !userName.equals(user.getName())) {
+                return false;
+            }
+            JCRUserNode node = JahiaUserManagerService.getInstance().lookupUserByPath(user.getLocalPath());
+            return node != null && node.verifyPassword(password);
+        } catch (Exception ex) {
+            return false;
         }
     }
 
